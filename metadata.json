@@ -1,0 +1,6 @@
+{
+  "name": "LaporAman AI",
+  "description": "Platform pelaporan infrastruktur kota berbasis kecerdasan buatan, Google Gemini 2.5 Flash, Firebase Firestore, dan Next.js.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

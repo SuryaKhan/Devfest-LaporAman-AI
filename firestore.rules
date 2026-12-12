@@ -1,0 +1,254 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'khanayakevin@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isEmailVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidCategory(cat) {
+      return cat in [
+        'Jalan Berlubang',
+        'Lampu Jalan Mati',
+        'Drainase Tersumbat',
+        'Trotoar Rusak',
+        'Rambu Lalu Lintas',
+        'Fasilitas Umum Lainnya'
+      ];
+    }
+
+    function isValidPriority(p) {
+      return p in ['tinggi', 'sedang', 'rendah'];
+    }
+
+    function isValidStatus(s) {
+      return s in ['received', 'in_progress', 'resolved'];
+    }
+
+    function isValidReportFields(data) {
+      return data.keys().hasAll([
+        'ticketCode', 'title', 'category', 'priority', 'status',
+        'aiAnalysis', 'aiReason', 'citizenNote', 'imageUrl', 'resolutionImageUrl',
+        'locationName', 'district', 'latitude', 'longitude',
+        'assignedDepartment', 'adminNote', 'isPublic', 'supportCount',
+        'reporterId', 'reporterLabel', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ticketCode', 'title', 'category', 'priority', 'status',
+        'aiAnalysis', 'aiReason', 'citizenNote', 'imageUrl', 'resolutionImageUrl',
+        'locationName', 'district', 'latitude', 'longitude',
+        'assignedDepartment', 'adminNote', 'isPublic', 'supportCount',
+        'reporterId', 'reporterLabel', 'createdAt', 'updatedAt'
+      ])
+      && data.ticketCode is string && data.ticketCode.size() >= 4 && data.ticketCode.size() <= 32 && data.ticketCode.matches('^[A-Z0-9\\-]+$')
+      && data.title is string && data.title.size() >= 3 && data.title.size() <= 140
+      && data.category is string && isValidCategory(data.category)
+      && data.priority is string && isValidPriority(data.priority)
+      && data.status is string && isValidStatus(data.status)
+      && data.aiAnalysis is string && data.aiAnalysis.size() >= 10 && data.aiAnalysis.size() <= 1200
+      && data.aiReason is string && data.aiReason.size() >= 5 && data.aiReason.size() <= 500
+      && data.citizenNote is string && data.citizenNote.size() <= 600
+      && data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 500
+      && data.resolutionImageUrl is string && data.resolutionImageUrl.size() <= 500
+      && data.locationName is string && data.locationName.size() >= 2 && data.locationName.size() <= 160
+      && data.district is string && data.district.size() >= 2 && data.district.size() <= 80
+      && (data.latitude is float || data.latitude is int) && data.latitude >= -90 && data.latitude <= 90
+      && (data.longitude is float || data.longitude is int) && data.longitude >= -180 && data.longitude <= 180
+      && data.assignedDepartment is string && data.assignedDepartment.size() <= 100
+      && data.adminNote is string && data.adminNote.size() <= 600
+      && data.isPublic is bool
+      && data.supportCount is int && data.supportCount >= 0 && data.supportCount <= 1000000
+      && isValidId(data.reporterId)
+      && data.reporterLabel is string && data.reporterLabel.size() >= 1 && data.reporterLabel.size() <= 80
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidActivity(data) {
+      return data.keys().hasAll(['action', 'fromStatus', 'toStatus', 'note', 'actorId', 'actorLabel', 'createdAt'])
+        && data.keys().hasOnly(['action', 'fromStatus', 'toStatus', 'note', 'actorId', 'actorLabel', 'createdAt'])
+        && data.action in ['created', 'status_updated', 'priority_updated', 'dispatched']
+        && data.fromStatus in ['none', 'received', 'in_progress', 'resolved']
+        && isValidStatus(data.toStatus)
+        && data.note is string && data.note.size() <= 500
+        && isValidId(data.actorId)
+        && data.actorId == request.auth.uid
+        && data.actorLabel is string && data.actorLabel.size() >= 1 && data.actorLabel.size() <= 80
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidSupporter(data) {
+      return data.keys().hasAll(['userId', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'createdAt'])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidAdminOperator(data) {
+      return data.keys().hasAll(['role', 'displayName', 'createdAt'])
+        && data.keys().hasOnly(['role', 'displayName', 'createdAt'])
+        && data.role in ['admin', 'dispatcher']
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    // 4. Collection Rules
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && (
+        isAdmin()
+        || existing().isPublic == true
+        || (isEmailVerified() && existing().reporterId == request.auth.uid)
+      );
+
+      allow list: if isAdmin()
+        || resource.data.isPublic == true
+        || (isEmailVerified() && resource.data.reporterId == request.auth.uid);
+
+      allow create: if isEmailVerified()
+        && isValidId(reportId)
+        && isValidReportFields(incoming())
+        && incoming().reporterId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().status == 'received'
+            && incoming().resolutionImageUrl == ''
+            && incoming().supportCount == 1
+          )
+        );
+
+      allow update: if isEmailVerified()
+        && isValidId(reportId)
+        && isValidReportFields(incoming())
+        && incoming().reporterId == existing().reporterId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Admin Dispatch, Status, Priority, and After-Photo Verification
+          (
+            isAdmin()
+            && (existing().status != 'resolved' || isAdmin())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'priority', 'assignedDepartment', 'adminNote', 'resolutionImageUrl', 'isPublic', 'updatedAt'
+            ])
+          )
+          // Action 2: Verified Citizen Atomic Upvote
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['supportCount', 'updatedAt'])
+            && incoming().supportCount == existing().supportCount + 1
+            && !exists(/databases/$(database)/documents/reports/$(reportId)/supporters/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/reports/$(reportId)/supporters/$(request.auth.uid))
+          )
+        );
+
+      allow delete: if isValidId(reportId) && isAdmin();
+
+      match /activity/{activityId} {
+        allow get: if isValidId(reportId) && isValidId(activityId) && (
+          isAdmin()
+          || get(/databases/$(database)/documents/reports/$(reportId)).data.isPublic == true
+          || (
+            isEmailVerified()
+            && get(/databases/$(database)/documents/reports/$(reportId)).data.reporterId == request.auth.uid
+          )
+        );
+
+        allow list: if isValidId(reportId) && (
+          isAdmin()
+          || get(/databases/$(database)/documents/reports/$(reportId)).data.isPublic == true
+          || (
+            isEmailVerified()
+            && get(/databases/$(database)/documents/reports/$(reportId)).data.reporterId == request.auth.uid
+          )
+        );
+
+        allow create: if isEmailVerified()
+          && isValidId(reportId)
+          && isValidId(activityId)
+          && isValidActivity(incoming())
+          && existsAfter(/databases/$(database)/documents/reports/$(reportId))
+          && (
+            isAdmin() || (
+              incoming().action == 'created'
+              && getAfter(/databases/$(database)/documents/reports/$(reportId)).data.reporterId == request.auth.uid
+            )
+          );
+
+        allow update, delete: if false;
+      }
+
+      match /supporters/{supporterUid} {
+        allow get: if isValidId(reportId)
+          && isValidId(supporterUid)
+          && isEmailVerified()
+          && supporterUid == request.auth.uid;
+
+        allow list: if isValidId(reportId) && isAdmin();
+
+        allow create: if isEmailVerified()
+          && isValidId(reportId)
+          && isValidId(supporterUid)
+          && supporterUid == request.auth.uid
+          && isValidSupporter(incoming())
+          && getAfter(/databases/$(database)/documents/reports/$(reportId)).data.supportCount
+             == get(/databases/$(database)/documents/reports/$(reportId)).data.supportCount + 1;
+
+        allow update, delete: if false;
+      }
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (
+        isBootstrappedAdmin() || (isEmailVerified() && request.auth.uid == adminUid)
+      );
+      allow list: if isBootstrappedAdmin();
+      allow create: if isBootstrappedAdmin()
+        && isValidId(adminUid)
+        && isValidAdminOperator(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isBootstrappedAdmin()
+        && isValidId(adminUid)
+        && isValidAdminOperator(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isBootstrappedAdmin() && isValidId(adminUid);
+    }
+  }
+}
